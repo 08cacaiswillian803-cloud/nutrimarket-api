@@ -1,0 +1,59 @@
+name: NutriMarket CI
+# Continuous Testing: cada push/PR ejecuta, en orden, todas las capas de prueba.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    env:
+      NODE_ENV: test
+      PORT: 3000
+      JWT_SECRET: test-secret-key-at-least-32-characters
+      ADMIN_EMAIL: admin@nutrimarket.test
+      ADMIN_PASSWORD: Admin12345!
+      DEMO_CLIENT_EMAIL: cliente@nutrimarket.test
+      DEMO_CLIENT_PASSWORD: Cliente123!
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Jest - pruebas con Stubs (unitarias y Top-down)
+        run: npm run test:stubs
+      - name: Jest - integración con MongoDB (Bottom-up con Driver, Big Bang, API)
+        run: npx jest --runInBand --selectProjects database --coverage --collectCoverageFrom='src/**/*.js' --collectCoverageFrom='!src/scripts/**'
+      - name: Jest - suite de regresión (casos etiquetados REG-)
+        run: npm run test:regression
+
+      - name: Start API with ephemeral MongoDB replica set
+        run: |
+          nohup npm run ci:api > /tmp/nutrimarket-api.log 2>&1 &
+          for i in {1..90}; do
+            if curl -fsS http://127.0.0.1:3000/api/health; then exit 0; fi
+            sleep 2
+          done
+          cat /tmp/nutrimarket-api.log
+          exit 1
+      - name: Postman - colección con Newman
+        run: npx newman run postman/NutriMarket_API_Collection.json -e postman/NutriMarket_Environment.json -r cli,junit --reporter-junit-export newman-results.xml
+      - name: Selenium - pruebas de UI (Page Object Model, Chrome headless)
+        env:
+          HEADLESS: 'true'
+        run: npm run test:ui
+
+      - name: Guardar reportes
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reportes-qa
+          path: |
+            coverage/
+            newman-results.xml
+          if-no-files-found: ignore
